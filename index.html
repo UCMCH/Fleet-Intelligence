@@ -1,6 +1,6 @@
 <html lang="es"><head>
 <meta charset="UTF-8">
-<meta name="app-version" content="3.3.1">
+<meta name="app-version" content="3.5.0">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Fleet Intelligence · UCM</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
@@ -365,6 +365,7 @@ tfoot td{border-right:none;padding:9px 10px}
     <button class="tab-btn" onclick="setTab('asignaciones')"><span class="ni"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6v3H9zM7 4.5H5V21h14V4.5h-2M8 11h8M8 15h5"/></svg></span><span class="tl">Asignaciones</span></button>
     <button class="tab-btn" onclick="setTab('concentracion')"><span class="ni"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9h9A9 9 0 1 1 12 3zM15 3.5A9 9 0 0 1 20.5 9H15z"/></svg></span><span class="tl">Concentración</span></button>
     <button class="tab-btn" onclick="setTab('taller')"><span class="ni"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/></svg></span><span class="tl">Taller</span> <span id="taller-badge" class="tab-badge" style="display: none;"></span></button>
+    <button class="tab-btn" onclick="setTab('fueraservicio')"><span class="ni"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M5.6 5.6l12.8 12.8"/></svg></span><span class="tl">Fuera de Servicio</span></button>
     <button class="tab-btn" onclick="setTab('fallas')"><span class="ni"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18M7 8l4 5 3-3 5 6"/></svg></span><span class="tl">Análisis de Fallas</span></button>
     <button class="tab-btn" onclick="setTab('proyeccion')"><span class="ni"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18M7 16l4-5 3 3 5-6"/></svg></span><span class="tl">Proyección</span></button>
     <button class="tab-btn" onclick="setTab('pipeline')"><span class="ni"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8"/></svg></span><span class="tl">Pipeline</span></button>
@@ -621,6 +622,26 @@ function isTaller(cond){
 function isEnTaller(cond){
   return isTaller(cond);
 }
+/* ── Fuera de Servicio (2.85.0) ─────────────────────────────────────────────
+   Las unidades fuera de servicio siguen en los arrays de flota (el status semanal,
+   Supabase y el análisis de fallas las necesitan), pero las hojas operativas trabajan
+   sobre la flota ACTIVA: todo menos FUERA DE SERVICIO. Tienen su propia hoja.     */
+function esFueraServicio(v){
+  return !!v && (v.cond==="FUERA DE SERVICIO" || (v.estado||"").trim().toUpperCase()==="FUERA DE SERVICIO");
+}
+function soloActivos(arr){ return (arr||[]).filter(v=>!esFueraServicio(v)); }
+function getFleetActiva(){ return soloActivos(getFleet()); }
+function getFleetFS(){ return getFleet().filter(esFueraServicio); }
+/* Semanas entre una fecha ISO y la semana del status vigente (inclusive) */
+function semanasHasta(iso){
+  if(!iso) return null;
+  const txt=document.getElementById("last-update")?.textContent||"";
+  const m=txt.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+  const hasta=m?new Date(+m[3],+m[2]-1,+m[1]):new Date();
+  const a=String(iso).split("-"); if(a.length<3) return null;
+  const desde=new Date(+a[0],+a[1]-1,+a[2]);
+  return Math.max(1,Math.round((hasta-desde)/(7*86400000))+1);
+}
 // Una unidad cuenta como "disponible" si: su estado es DISPONIBLE,
 // o es NO OPERATIVO recién recibida (sin asignar y fuera de taller/FS) — pronto operará.
 function esDisponible(v){
@@ -674,6 +695,7 @@ function render(){
   else if(currentTab==="leasing")el.innerHTML=renderLeasing();
   else if(currentTab==="asignaciones")el.innerHTML=renderAsignaciones();
   else if(currentTab==="taller")el.innerHTML=renderTaller();
+  else if(currentTab==="fueraservicio")el.innerHTML=renderFueraServicio();
   else if(currentTab==="proyeccion")el.innerHTML=renderProyeccion();
   else if(currentTab==="pipeline")el.innerHTML=renderPipeline();
   else if(currentTab==="concentracion")el.innerHTML=renderConcentracion();
@@ -683,9 +705,12 @@ function render(){
 }
 function updateBadges(){
   const f=getFleet();
-  const inShop=f.filter(v=>isTaller(v.cond)).length;
+  const inShop=f.filter(v=>isTaller(v.cond)&&!esFueraServicio(v)).length;
   const b=document.getElementById("taller-badge");
   b.textContent=inShop;b.style.display=inShop?"inline":"none";
+  const nFS=f.filter(esFueraServicio).length;
+  const bf=document.getElementById("fs-badge");
+  if(bf){bf.textContent=nFS;bf.style.display=nFS?"inline":"none";}
 }
 
 /* ══════════════════════════════════════
@@ -700,7 +725,9 @@ function togglePanelView(){
 function renderPanel(){
   // ── Datos: flota activa o todas las flotas ──
   const allVehicles=[...FLEET_AMB,...FLEET_4X4,...FLEET_VAN,...FLEET_AUTOS];
-  const fl=panelViewAll?allVehicles:getFleet();
+  const flTodos=panelViewAll?allVehicles:getFleet();
+  const fl=soloActivos(flTodos);                       // 2.85.0: las FS no cuentan en la flota operativa
+  const nFS=flTodos.length-fl.length;
   const flName=panelViewAll?"Todas las flotas":(currentFlota==="4x2"?"AMB 4×2":currentFlota==="4x4"?"AMB 4×4":currentFlota==="van"?"VAN":"AUTOS");
 
   const total=fl.length;
@@ -712,7 +739,7 @@ function renderPanel(){
   const prod=fl.filter(v=>v.cond==="EN PRODUCCION").length;
   const disp=fl.filter(esDisponible).length;
   // Desglose de Disponibles: inmediatas (operativas sin asignación) y por entregar (NO OPERATIVO: alistamiento / en espera de recepción)
-  const dispFlotas=panelViewAll?[["4×2",FLEET_AMB],["4×4",FLEET_4X4],["VAN",FLEET_VAN],["AUTOS",FLEET_AUTOS]]:[[null,fl]];
+  const dispFlotas=panelViewAll?[["4×2",soloActivos(FLEET_AMB)],["4×4",soloActivos(FLEET_4X4)],["VAN",soloActivos(FLEET_VAN)],["AUTOS",soloActivos(FLEET_AUTOS)]]:[[null,fl]];
   const dispDet=(fn)=>{const partes=dispFlotas.map(([n,arr])=>[n,arr.filter(v=>esDisponible(v)&&fn(v)).length]);const tot=partes.reduce((s,p)=>s+p[1],0);
     const det=panelViewAll?partes.filter(p=>p[1]>0).map(p=>p[0]+": "+p[1]).join(" · "):"";return {tot,det};};
   const dInm=dispDet(v=>v.cond==="OPERATIVO"||v.cond==="OPERATIVO CON OBS.");
@@ -729,7 +756,6 @@ function renderPanel(){
   if(opObs>0)condData["OP. CON OBS."]=opObs;
   if(taller>0)condData["EN TALLER"]=taller;
   if(disp>0)condData["DISPONIBLE"]=disp;
-  if(fs>0)condData["FUERA SERVICIO"]=fs;
   if(prod>0)condData["EN PRODUCCIÓN"]=prod;
   const condColors=Object.keys(condData).map(k=>COND_COLORS[k]||"#94a3b8");
 
@@ -749,10 +775,10 @@ function renderPanel(){
       </div>
     </div>
     <div class="kpi-row">
-      <div class="kpi" style="border-left-color:#1d4ed8"><div class="lbl">Total Flota</div><div class="val">${total}</div><div class="sub">vehículos registrados</div></div>
+      <div class="kpi" style="border-left-color:#1d4ed8"><div class="lbl">Total Flota</div><div class="val">${total}</div><div class="sub">en servicio${nFS>0?` · <a href="#" onclick="setTab('fueraservicio');return false" style="color:#374151;font-weight:600;text-decoration:none">+${nFS} fuera de servicio</a>`:""}</div></div>
       <div class="kpi" style="border-left-color:#16a34a"><div class="lbl">Asignados</div><div class="val">${op}</div><div class="sub">operando con cliente</div></div>
       <div class="kpi" style="border-left-color:#d97706"><div class="lbl">Op. con observaciones</div><div class="val" style="color:#d97706">${opObs}</div><div class="sub">uso limitado</div></div>
-      <div class="kpi" style="border-left-color:#ef4444"><div class="lbl">En taller activo</div><div class="val">${taller}</div><div class="sub">${fs>0?fs+" fuera de servicio":""}</div></div>
+      <div class="kpi" style="border-left-color:#ef4444"><div class="lbl">En taller activo</div><div class="val">${taller}</div><div class="sub">falla mecánica o siniestro</div></div>
       <div class="kpi" style="border-left-color:#0ea5e9"><div class="lbl">Disponibles</div><div class="val" style="color:#0ea5e9">${disp}</div><div class="sub">${dispSub}</div></div>
       ${prod>0?`<div class="kpi" style="border-left-color:#1d4ed8"><div class="lbl">En producción</div><div class="val" style="color:#1d4ed8">${prod}</div><div class="sub">ingresando a flota</div></div>`:""}
       <div class="kpi" style="border-left-color:#7c3aed"><div class="lbl">Con leasing</div><div class="val">${wLease.length}</div><div class="sub">${total-wLease.length} propias</div></div>
@@ -824,7 +850,7 @@ function renderPanel(){
     <div class="sec-hdr"><h3>Móviles en taller esta semana</h3></div>
     <div class="tbl-wrap"><table>
       <thead><tr><th>Móvil</th><th>Marca / Modelo</th><th>Patente</th><th>Estado</th><th>Observación</th></tr></thead>
-      <tbody>${fl.filter(v=>isTaller(v.cond)||v.estado==="FUERA DE SERVICIO"||v.cond==="FUERA DE SERVICIO").map((v,i)=>{
+      <tbody>${fl.filter(v=>isTaller(v.cond)).map((v,i)=>{
         const esFS=v.estado==="FUERA DE SERVICIO";
         const estadoBadge=esFS
           ?`<span class="badge b-dark">Fuera de Servicio</span>`
@@ -849,7 +875,8 @@ function renderPanel(){
 ══════════════════════════════════════ */
 let editMovil=null,showForm=false,deleteConfirm=null;
 function renderFlota(){
-  const fl=getFleet();
+  const fl=getFleetActiva();          // 2.85.0: las FS viven en su propia hoja
+  const nFS=getFleetFS().length;
   const flName=currentFlota==="4x2"?"AMB 4×2":currentFlota==="4x4"?"AMB 4×4":currentFlota==="van"?"VAN":"AUTOS";
   const inTaller=fl.filter(v=>isTaller(v.cond)&&v.estado!=="FUERA DE SERVICIO").length;
   const fs=fl.filter(v=>v.cond==="FUERA DE SERVICIO"||v.estado==="FUERA DE SERVICIO").length;
@@ -866,7 +893,7 @@ function renderFlota(){
       <option value="">Todas las condiciones</option>
       <option>OPERATIVO</option><option>OPERATIVO CON OBS.</option>
       <option>NO OPERATIVO</option><option>FALLA MECANICA ETI</option>
-      <option>FALLA MECANICA ETE</option><option>FUERA DE SERVICIO</option>
+      <option>FALLA MECANICA ETE</option>
       <option>EN PRODUCCION</option>
     </select>
     <select id="fProp" onchange="filterFlota()">
@@ -885,7 +912,8 @@ function renderFlota(){
   <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
     <span style="font-size:12px;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:20px;padding:4px 12px"><strong>${fl.length}</strong> total</span>
     <span style="font-size:12px;background:#dcfce7;border:1px solid #86efac;border-radius:20px;padding:4px 12px;color:#15803d"><strong>${fl.filter(v=>v.cond==="OPERATIVO").length}</strong> operativos</span>
-    <span style="font-size:12px;background:#fee2e2;border:1px solid #fca5a5;border-radius:20px;padding:4px 12px;color:#b91c1c"><strong>${inTaller}</strong> en taller${fs>0?` · <strong>${fs}</strong> fuera de servicio`:""}</span>
+    <span style="font-size:12px;background:#fee2e2;border:1px solid #fca5a5;border-radius:20px;padding:4px 12px;color:#b91c1c"><strong>${inTaller}</strong> en taller</span>
+    ${nFS>0?`<a href="#" onclick="setTab('fueraservicio');return false" style="font-size:12px;background:#f1f5f9;border:1px solid #cbd5e1;border-radius:20px;padding:4px 12px;color:#374151;text-decoration:none"><strong>${nFS}</strong> fuera de servicio →</a>`:""}
     <span style="font-size:12px;background:#dbeafe;border:1px solid #93c5fd;border-radius:20px;padding:4px 12px;color:#1d4ed8"><strong>${wL}</strong> con leasing</span>
     ${viejas.length>0?`<span style="font-size:12px;background:#fef2f2;border:1px solid #fca5a5;border-radius:20px;padding:4px 12px;color:#dc2626"><strong>${viejas.length}</strong> para renovación (7+ años)</span>`:""}
     ${envejeciendo.length>0?`<span style="font-size:12px;background:#fffbeb;border:1px solid #fcd34d;border-radius:20px;padding:4px 12px;color:#d97706"><strong>${envejeciendo.length}</strong> envejeciendo (5-6 años)</span>`:""}
@@ -965,7 +993,7 @@ function filterFlota(){
   const fCond=(document.getElementById("fCond")||{value:""}).value;
   const fProp=(document.getElementById("fProp")||{value:""}).value;
   const fLease=(document.getElementById("fLease")||{value:""}).value;
-  const fl=getFleet();
+  const fl=getFleetActiva();
   const filtered=fl.filter(v=>{
     if(fCond&&v.cond!==fCond)return false;
     if(fProp&&v.prop!==fProp)return false;
@@ -1113,9 +1141,97 @@ function saveForm(isNew){
       alert(`El móvil ${movil} ya existe en esta flota.`);return;
     }
     const idx=arr.findIndex(v=>v.movil===editMovil);
-    if(idx>=0){ if(arr[idx].fSalida!=null) obj.fSalida=arr[idx].fSalida; arr[idx]=obj; }
+    if(idx>=0){
+      if(arr[idx].fSalida!=null) obj.fSalida=arr[idx].fSalida;
+      ["fsDesde","fsDetenida","fsDecision","fsNota","fsFijo"].forEach(k=>{ if(arr[idx][k]!=null) obj[k]=arr[idx][k]; });
+      if(obj.cond!=="FUERA DE SERVICIO"&&(obj.estado||"").toUpperCase()!=="FUERA DE SERVICIO"){ delete obj.fsDesde; delete obj.fsDecision; delete obj.fsNota; }
+      arr[idx]=obj;
+    }
   }
-  closeForm();filterFlota();
+  closeForm();
+  if(currentTab==="fueraservicio") render(); else filterFlota();
+}
+
+
+/* ══════════════════════════════════════
+   FUERA DE SERVICIO (2.85.0)
+   Unidades dadas de baja operacional. No cuentan en Panel, Flota, Taller,
+   Asignaciones ni Concentración; su historial sigue en Análisis de Fallas.
+   fsDesde / fsDetenida los mantiene el proceso semanal (aplicar_status.py);
+   fsDecision y fsNota se fijan con Diego, no desde la app.
+══════════════════════════════════════ */
+const FS_DECISION={
+  "PENDIENTE":  {lbl:"Pendiente de decisión", bg:"#fef3c7", fg:"#92400e"},
+  "REPARAR":    {lbl:"Reparar",                bg:"#dbeafe", fg:"#1e40af"},
+  "VENDER":     {lbl:"Vender",                 bg:"#dcfce7", fg:"#166534"},
+  "DESARMAR":   {lbl:"Desarmar para repuestos",bg:"#ede9fe", fg:"#5b21b6"},
+  "BAJA":       {lbl:"Dar de baja",            bg:"#e2e8f0", fg:"#334155"},
+};
+const HIST_INICIO="2024-04-08";   // primera semana del historial de status
+function fsDecisionBadge(v){
+  const d=FS_DECISION[(v.fsDecision||"PENDIENTE").toUpperCase()]||FS_DECISION.PENDIENTE;
+  return `<span style="display:inline-block;background:${d.bg};color:${d.fg};border-radius:12px;padding:2px 9px;font-size:11px;font-weight:600;white-space:nowrap">${d.lbl}</span>`;
+}
+function fsFecha(iso){
+  if(!iso) return "—";
+  const sem=semanasHasta(iso);
+  const aprox=iso<=HIST_INICIO;
+  return `<div style="white-space:nowrap">${aprox?"antes de "+fmtDMY(HIST_INICIO):fmtDMY(iso)}</div><div style="font-size:10px;color:#94a3b8">${aprox?"≥":""}${sem} sem.</div>`;
+}
+function renderFueraServicio(){
+  const fl=getFleetFS();
+  const flName=currentFlota==="4x2"?"AMB 4×2":currentFlota==="4x4"?"AMB 4×4":currentFlota==="van"?"VAN":"AUTOS";
+  const TH=getTallerHist();
+  const anioActual=getMesBaseProyeccion().year;
+  const conLeasing=fl.filter(leasingVigente);
+  const deuda=conLeasing.reduce((s,v)=>s+getRemanente(v),0);
+  const pendientes=fl.filter(v=>!v.fsDecision||v.fsDecision==="PENDIENTE").length;
+  const edadProm=fl.length?(fl.reduce((s,v)=>s+(v.anio?anioActual-v.anio:0),0)/fl.length).toFixed(1):"—";
+  const semSinOperar=fl.reduce((s,v)=>s+(semanasHasta(v.fsDetenida||v.fsDesde)||0),0);
+  const fijas=fl.filter(v=>v.fsFijo).map(v=>v.movil);
+  const rows=fl.slice().sort((a,b)=>(a.fsDesde||"9999").localeCompare(b.fsDesde||"9999")||a.movil-b.movil).map(v=>{
+    const hist=(TH[String(v.movil)]||[]).filter(w=>!isEntregaSem(w.o||""));
+    const eps=hist.length?calcEpisodios(hist):0;
+    const lv=leasingVigente(v);
+    return `<tr>
+      <td>${propBadge(v.prop)}</td>
+      <td style="font-size:13px">${movilCell(v)}${v.fsFijo?` <span onmouseover="showTip(event,'Fijado como fuera de servicio en el proceso semanal: aunque el status lo reporte en taller, se mantiene aquí.')" onmouseout="hideTip()" style="cursor:help;color:#94a3b8;font-size:11px">🔒</span>`:""}</td>
+      <td>${v.marca} ${v.modelo}</td>
+      <td style="text-align:center">${v.anio||"—"}${v.anio?`<div style="font-size:10px;color:#94a3b8">${anioActual-v.anio} años</div>`:""}</td>
+      <td style="font-family:monospace;font-size:11px">${v.patente||"—"}</td>
+      <td>${fsFecha(v.fsDesde)}</td>
+      <td>${fsFecha(v.fsDetenida||v.fsDesde)}</td>
+      <td class="wrap" style="font-size:11px;white-space:normal">${v.obs||"—"}</td>
+      <td style="text-align:center;white-space:nowrap">${hist.length?`<strong>${hist.length}</strong> sem. <span style="color:#94a3b8;font-size:10px">· ${eps} episodio${eps===1?"":"s"}</span>`:"<span style='color:#94a3b8'>—</span>"}</td>
+      <td style="font-size:11px;white-space:nowrap">${lv?`<span style="color:#1d4ed8;font-weight:600">${v.banco}</span><div style="font-size:10px;color:#94a3b8">hasta ${fmtYM(v.fFin)}${VER_MONTOS&&getRemanente(v)?" · "+fM(getRemanente(v)):""}</div>`:(v.banco?"<span style='color:#94a3b8'>terminado</span>":"<span class='badge b-grey'>Propio</span>")}</td>
+      <td style="white-space:normal">${fsDecisionBadge(v)}${v.fsNota?`<div style="font-size:10px;color:#475569;margin-top:3px;white-space:normal">${v.fsNota}</div>`:""}</td>
+      <td style="text-align:center"><button onclick="openEditForm(${v.movil})" style="background:none;border:none;cursor:pointer;color:#475569;padding:2px 4px" title="Editar ficha">✏️</button></td>
+    </tr>`;
+  }).join("");
+  return `
+  <div class="sec-hdr"><h3>Fuera de Servicio — ${flName}</h3>
+    <span class="sub">${fl.length} unidad${fl.length===1?"":"es"} · no cuentan en la flota operativa ni en Taller; su historial sigue en Análisis de Fallas</span></div>
+  <div class="kpi-row">
+    <div class="kpi" style="border-left-color:#374151"><div class="lbl">Fuera de servicio</div><div class="val">${fl.length}</div><div class="sub">de ${getFleet().length} registradas en ${flName}</div></div>
+    <div class="kpi" style="border-left-color:#d97706"><div class="lbl">Antigüedad promedio</div><div class="val" style="color:#d97706">${edadProm}</div><div class="sub">años</div></div>
+    <div class="kpi" style="border-left-color:#ef4444"><div class="lbl">Semanas sin operar</div><div class="val">${semSinOperar}</div><div class="sub">acumuladas entre todas</div></div>
+    <div class="kpi" style="border-left-color:#7c3aed"><div class="lbl">Con leasing vigente</div><div class="val">${conLeasing.length}</div><div class="sub">${VER_MONTOS&&deuda?"deuda "+fM(deuda):"se sigue pagando aunque no operen"}</div></div>
+    <div class="kpi" style="border-left-color:#eab308"><div class="lbl">Sin decisión</div><div class="val" style="color:${pendientes?"#b45309":"#16a34a"}">${pendientes}</div><div class="sub">reparar, vender, desarmar o dar de baja</div></div>
+  </div>
+  <div id="form-container"></div>
+  ${fl.length?`<div class="tbl-wrap"><table style="table-layout:fixed;min-width:1400px">
+    <colgroup><col style="width:72px"><col style="width:76px"><col style="width:170px"><col style="width:64px"><col style="width:84px"><col style="width:128px"><col style="width:128px"><col style="width:270px"><col style="width:130px"><col style="width:120px"><col style="width:190px"><col style="width:50px"></colgroup>
+    <thead><tr>
+      <th>Prop.</th><th>Móvil</th><th>Marca / Modelo</th><th style="text-align:center">Año</th><th>Patente</th>
+      <th style="cursor:help" onmouseenter="showTip(event,'Semana del status en que pasó a FUERA DE SERVICIO y semanas transcurridas hasta el status vigente.')" onmouseleave="hideTip()">Fuera de servicio desde ℹ</th>
+      <th style="cursor:help" onmouseenter="showTip(event,'Semana en que dejó de operar (taller o fuera de servicio, sin interrupción) y semanas transcurridas.')" onmouseleave="hideTip()">Sin operar desde ℹ</th>
+      <th>Motivo</th>
+      <th style="text-align:center;cursor:help" onmouseenter="showTip(event,'Semanas en taller registradas en el historial anual desde abril de 2024 y episodios distintos (14 días o más de separación).')" onmouseleave="hideTip()">Hist. taller ℹ</th>
+      <th>Leasing</th><th>Decisión</th><th style="text-align:center">Acc.</th>
+    </tr></thead>
+    <tbody>${rows}</tbody>
+  </table></div>`:`<div class="card" style="text-align:center;color:#94a3b8;padding:24px">Ninguna unidad de ${flName} está fuera de servicio.</div>`}
+  ${fijas.length?`<div style="font-size:11px;color:#64748b;margin-top:10px">🔒 Móviles ${fijas.join(", ")}: fijados como fuera de servicio en el proceso semanal de status; aunque el archivo los reporte en falla mecánica, se mantienen aquí hasta que se decida lo contrario. Una unidad vuelve a las hojas operativas en cuanto el status la reporte en otra condición (o se edite aquí).</div>`:""}`;
 }
 
 /* ══════════════════════════════════════
@@ -1563,7 +1679,7 @@ function buildTodasFilas(reqs, fl){
 
 function renderAsignaciones(){
   const reqs=getReqs();
-  const fl=getFleet();
+  const fl=getFleetActiva();          // 2.85.0
   const TALLER_HIST=getTallerHist(); // fuente unificada (HIST_ANUAL completo), misma que hoja Taller
   const flName=currentFlota==="4x2"?"AMB 4×2":currentFlota==="4x4"?"AMB 4×4":currentFlota==="van"?"VAN":"AUTOS";
 
@@ -1691,7 +1807,6 @@ function renderAsignaciones(){
         {lbl:"Op. con obs",    val:opObs,      bg:"#d97706",  txt:"#fff"},
         {lbl:"En taller",      val:enTaller,   bg:"#ef4444",  txt:"#fff"},
         {lbl:"En producción",  val:enProd,     bg:"#6366f1",  txt:"#fff"},
-        {lbl:"Fuera de serv.", val:fueraServ,  bg:"#374151",  txt:"#fff"},
         {lbl:"Disponibles",    val:Math.max(0,disponibles), bg:"#0ea5e9",txt:"#fff"},
       ].map(x=>`
         <div style="flex:1;padding:12px 8px;text-align:center;background:${x.bg};border-right:1px solid rgba(255,255,255,0.15)">
@@ -1966,7 +2081,7 @@ function evaluarSenalTaller(movil,visits,esFueraServicio){
   return {nivel:"ok",idxTxt,badge:bd("b-grey","OK",base+" Dentro de lo esperado para su edad, sin recurrencia reciente.")};
 }
 function renderTaller(){
-  const fl=getFleet();
+  const fl=getFleetActiva();          // 2.85.0: las FS tienen su propia hoja
   const TALLER_HIST=getTallerHist(); // fuente unificada (HIST_ANUAL completo), reemplaza SHOP_HIST
   // Un vehículo es FS si cond === "FUERA DE SERVICIO" O estado === "FUERA DE SERVICIO"
   const esFS=v=>v.cond==="FUERA DE SERVICIO"||v.estado==="FUERA DE SERVICIO";
@@ -2006,7 +2121,7 @@ function renderTaller(){
                   || b.idx-a.idx
                   || b.realVisits.length-a.realVisits.length);
   return `
-  <div class="sec-hdr"><h3>Taller y Mantenimiento</h3><span class="sub">${enTaller.length} en taller · ${fueraServicio.length} fuera de servicio</span></div>
+  <div class="sec-hdr"><h3>Taller y Mantenimiento</h3><span class="sub">${enTaller.length} en taller${getFleetFS().length?` · <a href="#" onclick="setTab('fueraservicio');return false" style="color:#374151">${getFleetFS().length} fuera de servicio →</a>`:""}</span></div>
   <div class="sec">
     <div style="font-size:12px;font-weight:600;margin-bottom:8px;color:#0f172a">En taller esta semana</div>
     <div class="tbl-wrap"><table>
@@ -2043,41 +2158,6 @@ function renderTaller(){
       </tbody>
     </table></div>
   </div>
-  ${fueraServicio.length>0?`
-  <div class="sec">
-    <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:8px">
-      <span style="font-size:12px;font-weight:600;color:#374151">Fuera de Servicio</span>
-      <span style="font-size:11px;color:#94a3b8">${fueraServicio.length} unidad${fueraServicio.length>1?"es":""} · baja operacional definitiva hasta reemplazo</span>
-    </div>
-    <div class="tbl-wrap"><table>
-      <thead><tr>
-        <th>Móvil</th><th>Marca / Modelo</th><th>Patente</th><th>Año</th>
-        <th>Condición</th><th>Sem. en taller (hist.)</th><th>Motivo</th><th>Fecha salida estimada</th>
-      </tr></thead>
-      <tbody>
-      ${fueraServicio.map(v=>{
-        const hist=TALLER_HIST[v.movil];
-        const tw=hist?hist.length:0;
-        const obsText=v.obs||"";
-        const dateMatch=obsText.match(/(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})|((enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\s+\d{4})/i);
-        const fechaSalida=dateMatch?dateMatch[0]:"—";
-        return`<tr style="background:#fef2f2">
-          <td style="text-align:center"><strong style="font-size:14px">${v.movil}</strong></td>
-          <td>${v.marca} ${v.modelo}</td>
-          <td style="font-family:monospace;font-size:11px;text-align:center">${v.patente||"—"}</td>
-          <td style="text-align:center">${v.anio}</td>
-          <td style="text-align:center"><span class="badge b-dark">${v.estado}</span></td>
-          <td style="text-align:center">
-            ${tw>0?`<span style="font-weight:700;color:#374151">${tw} sem.</span> <span style="color:#94a3b8;font-size:10px">acumuladas</span>`:"—"}
-          </td>
-          <td class="wrap" style="max-width:240px">${obsText||"—"}</td>
-          <td style="text-align:center;font-size:12px;white-space:nowrap">${fmtFechaSalida(v,obsText)}</td>
-        </tr>`;
-      }).join("")}
-      </tbody>
-    </table></div>
-  </div>
-  `:""}
   <div class="sec">
     <div style="font-size:12px;font-weight:600;margin-bottom:8px;color:#0f172a">Historial de detenciones por móvil <span onmouseover="showTip(event,'Ordenado por severidad de la señal y, dentro de cada grupo, por índice de falla vs edad. Antes venía en orden de número de móvil y se llamaba ranking por semanas acumuladas, que no ordenaba nada y además medía volumen: las semanas acumuladas premian al que lleva más tiempo en la flota. El ranking por índice puro está en Análisis de Fallas.')" onmouseout="hideTip()" style="cursor:help;color:#94a3b8;font-size:11px;font-weight:400">ⓘ</span></div>
     <div class="tbl-wrap"><table>
@@ -2145,7 +2225,7 @@ function isEntregaSem(obs){
          s.includes("en espera de instalación");
 }
 function renderHistAnual(){
-  const fl=getFleet(); // todos los vehículos de la flota activa
+  const fl=getFleetActiva(); // 2.85.0: sin las FS (su historial está en su hoja y en Análisis de Fallas)
   const years=["2024", "2025", "2026"];
   const rows=[];
   fl.forEach(v=>{
@@ -2416,6 +2496,144 @@ function getProyeccionMeses(){
   return {months,total,fueraServ,enTaller,enProd,opObsCount,reservaPct,cronicos,nCronicos};
 }
 
+
+/* ══════════════════════════════════════
+   PROYECCIÓN CONJUNTA DE AMBULANCIAS (2.86.0)
+   Las dos flotas de ambulancias vistas como una sola capacidad, para decidir si hay
+   que comprar. Regla de Diego (2.77.0): una Ford Transit 4×4 puede cubrir un
+   requerimiento 4×2 (Hilux y Maxus no); una 4×2 nunca cubre un requerimiento 4×4.
+   Por eso el déficit REAL de un mes es:
+     · lo que le falte a 4×4 (solo se resuelve con 4×4), más
+     · lo que le falte a 4×2 después de prestarle las Ford 4×4 sobrantes.
+   Los números por flota son exactamente los de cada proyección individual
+   (getProyeccionMeses) y el apoyo es el mismo del Radar (getApoyoFord4x4).
+══════════════════════════════════════ */
+function getProyeccionConjunta(){
+  const guardar=currentFlota;
+  let p42,p44;
+  try{ currentFlota="4x2"; p42=getProyeccionMeses(); currentFlota="4x4"; p44=getProyeccionMeses(); }
+  finally{ currentFlota=guardar; }
+  const AP=getApoyoFord4x4();
+  const meses=p42.months.map((m,i)=>{
+    const n=p44.months[i]||{}; const a=AP.porYm[m.ym]||{apoyo:0,neto42:m.balanceTotal,neto44:n.balanceTotal||0,fordCap:0};
+    const falta44=Math.max(0,-(a.neto44));            // déficit 4×4: solo 4×4
+    const falta42=Math.max(0,-(a.neto42));            // déficit 4×2 tras el apoyo Ford
+    const sobra44=Math.max(0,a.neto44), sobra42=Math.max(0,a.neto42);
+    return {ym:m.ym,lbl:m.lbl,
+      flota42:m.flotaEfectiva,flota44:n.flotaEfectiva||0,
+      dem42:m.demandaContratos,dem44:n.demandaContratos||0,
+      pipe42:m.pipeDemanda,pipe44:n.pipeDemanda||0,
+      bal42:m.balanceTotal,bal44:(n.balanceTotal==null?0:n.balanceTotal),
+      apoyo:a.apoyo,fordCap:a.fordCap,neto42:a.neto42,neto44:a.neto44,
+      falta42,falta44,falta:falta42+falta44,sobra42,sobra44,sobra:sobra42+sobra44,
+      terminan:(m.contratosTerminan||0)+(n.contratosTerminan||0),
+      detalleLiberados:[m.detalleLiberados,n.detalleLiberados].filter(Boolean).join(" · ")};
+  });
+  // Recomendación: misma regla que cada flota (episodios de ≥4 meses seguidos = estructural → comprar
+  // la base del tramo; picos cortos → arrendar), aplicada al déficit real conjunto.
+  const DIAS_HABILITACION=45, UMBRAL_COMPRA=4, UMBRAL_PICO=3;
+  const defs=meses.map((m,i)=>({...m,i})).filter(m=>m.falta>0);
+  const episodios=[]; defs.forEach(m=>{const u=episodios[episodios.length-1]; if(u&&m.i===u[u.length-1].i+1) u.push(m); else episodios.push([m]);});
+  let comprar42=0,comprar44=0,arrendar=0;
+  episodios.forEach(e=>{
+    const largo=e.length>=UMBRAL_COMPRA;
+    const base42=Math.min(...e.map(m=>m.falta42)), base44=Math.min(...e.map(m=>m.falta44));
+    const pico=Math.max(...e.map(m=>m.falta));
+    if(largo){
+      comprar42=Math.max(comprar42,base42); comprar44=Math.max(comprar44,base44);
+      const exceso=e.filter(m=>m.falta>base42+base44);
+      if(exceso.length>UMBRAL_PICO){ comprar42=Math.max(comprar42,Math.max(...e.map(m=>m.falta42))); comprar44=Math.max(comprar44,Math.max(...e.map(m=>m.falta44))); }
+      else arrendar=Math.max(arrendar,pico-base42-base44);
+    } else arrendar=Math.max(arrendar,pico);
+  });
+  const primer=defs[0]||null;
+  let limite=null,dias=null;
+  if(primer){ const [y,mo]=primer.ym.split("-").map(Number); limite=new Date(new Date(y,mo-1,1).getTime()-DIAS_HABILITACION*86400000); dias=Math.round((limite-new Date())/86400000); }
+  const peor=meses.reduce((w,m)=>m.falta>(w?w.falta:0)?m:w,null);
+  return {meses,p42,p44,AP,defs,episodios,comprar42,comprar44,arrendar,primer,limite,dias,peor,DIAS_HABILITACION,UMBRAL_COMPRA};
+}
+function renderProyeccionConjunta(){
+  const C=getProyeccionConjunta();
+  const M=C.meses, hoy=M[0];
+  const fmtB=v=>`<span style="font-weight:700;color:${v<0?"#dc2626":v>0?"#16a34a":"#475569"}">${v>0?"+":""}${v}</span>`;
+  const nMesesDef=C.defs.length;
+  const fordHoy=FLEET_4X4.filter(v=>esFordTransit(v)&&!esFueraServicio(v)&&v.cond!=="EN PRODUCCION").length;
+  const prest=C.AP.prestados||[];
+  const mensaje=(()=>{
+    if(!nMesesDef) return `<div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:12px 16px;font-size:12.5px;color:#166534">✓ <strong>Las dos flotas de ambulancias se cubren entre sí en los 24 meses.</strong> Sobrante mínimo conjunto: ${Math.min(...M.map(m=>m.sobra))} unidades. No hace falta comprar.</div>`;
+    const partes=[];
+    if(C.comprar44) partes.push(`<strong>${C.comprar44}</strong> 4×4 (déficit propio de 4×4, no lo cubre una 4×2)`);
+    if(C.comprar42) partes.push(`<strong>${C.comprar42}</strong> para 4×2 (4×2 o Ford Transit 4×4, que después sirve en ambas)`);
+    const compra=partes.length?`Comprar ${partes.join(" y ")}`:"No comprar";
+    const arr=C.arrendar?` · arrendar hasta <strong>${C.arrendar}</strong> en los meses de pico`:"";
+    const plazo=C.limite?`Primer mes con faltante: <strong>${radMesLargo(C.primer.ym)}</strong>; para tener la unidad operando ese mes hay que comprar antes del <strong>${C.limite.toLocaleDateString("es-CL")}</strong> (${C.dias>=0?`faltan ${C.dias} días`:`plazo vencido hace ${-C.dias} días`}).`:"";
+    return `<div style="background:#fff1f2;border:1px solid #fecdd3;border-radius:10px;padding:12px 16px;font-size:12.5px;color:#9f1239">⚠ <strong>Faltan ambulancias en ${nMesesDef} de 24 meses</strong>, aun prestando las Ford 4×4 sobrantes a 4×2. ${compra}${arr}. ${plazo}</div>`;
+  })();
+  return `
+  <div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid var(--border);gap:12px;flex-wrap:wrap">
+    <div>
+      <span style="font-size:14px;font-weight:700;color:var(--navy)">Proyección de capacidad — Ambulancias en conjunto</span>${proyConmutador()}
+      <div style="font-size:11px;color:var(--text-s);margin-top:4px">AMB 4×2 + AMB 4×4 · 24 meses · mismas cifras que cada proyección individual (reserva en taller de cada flota: 4×2 ${C.p42.reservaPct}% · 4×4 ${C.p44.reservaPct}%)</div>
+    </div>
+  </div>
+  <div class="kpi-row">
+    <div class="kpi" style="border-left-color:#1d4ed8"><div class="lbl">Balance AMB 4×2 hoy</div><div class="val">${fmtB(hoy.bal42)}</div><div class="sub">flota ${hoy.flota42} · demanda ${hoy.dem42+hoy.pipe42}</div></div>
+    <div class="kpi" style="border-left-color:#7c3aed"><div class="lbl">Balance AMB 4×4 hoy</div><div class="val">${fmtB(hoy.bal44)}</div><div class="sub">flota ${hoy.flota44} · demanda ${hoy.dem44+hoy.pipe44}</div></div>
+    <div class="kpi" style="border-left-color:#0ea5e9"><div class="lbl">Ford 4×4 prestadas a 4×2 hoy</div><div class="val" style="color:#1d4ed8">${hoy.apoyo}</div><div class="sub">de ${fordHoy} Ford Transit 4×4 en flota${prest.length?` · ya operan en 4×2: ${prest.map(x=>x.movil).join(", ")}`:""}</div></div>
+    <div class="kpi" style="border-left-color:${hoy.falta?"#dc2626":"#16a34a"}"><div class="lbl">Faltante real hoy</div><div class="val" style="color:${hoy.falta?"#dc2626":"#16a34a"}">${hoy.falta?"−"+hoy.falta:"0"}</div><div class="sub">${hoy.falta?`${hoy.falta42} en 4×2 · ${hoy.falta44} en 4×4`:`sobran ${hoy.sobra} (${hoy.sobra42} 4×2 · ${hoy.sobra44} 4×4)`}</div></div>
+    <div class="kpi" style="border-left-color:#d97706"><div class="lbl">Peor mes</div><div class="val" style="color:${C.peor?"#dc2626":"#16a34a"}">${C.peor?"−"+C.peor.falta:"0"}</div><div class="sub">${C.peor?`${C.peor.lbl} · ${C.peor.falta42} en 4×2 · ${C.peor.falta44} en 4×4`:"sin faltante en 24 meses"}</div></div>
+    <div class="kpi" style="border-left-color:#ef4444"><div class="lbl">Meses con faltante</div><div class="val">${nMesesDef}</div><div class="sub">de 24 · ${C.episodios.length} tramo${C.episodios.length===1?"":"s"}</div></div>
+  </div>
+  <div class="sec">${mensaje}</div>
+  <div class="card sec">
+    <div class="card-title">Balance mensual por flota y faltante real conjunto</div>
+    <div class="chart-wrap" style="height:240px"><canvas id="chartProyConj"></canvas></div>
+    <div style="display:flex;gap:14px;margin-top:8px;font-size:11px;flex-wrap:wrap">
+      <span style="display:flex;align-items:center;gap:5px"><span style="width:16px;height:3px;background:#1d4ed8;display:inline-block;border-radius:2px"></span>Balance AMB 4×2 (sin apoyo)</span>
+      <span style="display:flex;align-items:center;gap:5px"><span style="width:16px;height:3px;background:#7c3aed;display:inline-block;border-radius:2px"></span>Balance AMB 4×4</span>
+      <span style="display:flex;align-items:center;gap:5px"><span style="width:16px;height:10px;background:#dc262633;border:1px solid #dc2626;display:inline-block;border-radius:2px"></span>Faltante real conjunto (negativo = comprar o arrendar)</span>
+    </div>
+  </div>
+  <div class="card sec">
+    <div class="card-title">Mes a mes</div>
+    <div class="tbl-wrap"><table style="font-size:11.5px">
+      <thead>
+        <tr>
+          <th rowspan="2">Mes</th>
+          <th colspan="3" style="text-align:center;border-bottom:1px solid var(--border)">Flota efectiva</th>
+          <th colspan="3" style="text-align:center;border-bottom:1px solid var(--border)">Demanda contratos + pipeline</th>
+          <th colspan="2" style="text-align:center;border-bottom:1px solid var(--border)">Balance por flota</th>
+          <th rowspan="2" style="text-align:center;cursor:help" onmouseenter="showTip(event,'Ford Transit 4×4 sobrantes que se prestan a 4×2 ese mes: min(déficit 4×2, sobrante 4×4, Ford 4×4 en flota). Mismo cálculo que el Radar.')" onmouseleave="hideTip()">Ford 4×4 → 4×2 ℹ</th>
+          <th rowspan="2" style="text-align:center;cursor:help" onmouseenter="showTip(event,'Lo que falta aunque se preste todo: déficit de 4×4 (solo se resuelve con 4×4) más el déficit de 4×2 que queda después del apoyo.')" onmouseleave="hideTip()">Faltante real ℹ</th>
+          <th rowspan="2" style="text-align:center">Sobrante</th>
+          <th rowspan="2">Contratos que terminan</th>
+        </tr>
+        <tr>
+          <th style="text-align:center">4×2</th><th style="text-align:center">4×4</th><th style="text-align:center">Total</th>
+          <th style="text-align:center">4×2</th><th style="text-align:center">4×4</th><th style="text-align:center">Total</th>
+          <th style="text-align:center">4×2</th><th style="text-align:center">4×4</th>
+        </tr>
+      </thead>
+      <tbody>${M.map((m,i)=>`<tr style="background:${m.falta>0?"#fff1f2":m.terminan>0?"#fefce8":i%2?"var(--row-alt)":"transparent"}">
+        <td style="font-weight:${m.terminan?"700":"400"};white-space:nowrap">${m.lbl}</td>
+        <td style="text-align:center">${m.flota42}</td><td style="text-align:center">${m.flota44}</td><td style="text-align:center;font-weight:700">${m.flota42+m.flota44}</td>
+        <td style="text-align:center">${m.dem42+m.pipe42}<span style="color:#94a3b8;font-size:10px"> (${m.dem42}+${m.pipe42})</span></td>
+        <td style="text-align:center">${m.dem44+m.pipe44}<span style="color:#94a3b8;font-size:10px"> (${m.dem44}+${m.pipe44})</span></td>
+        <td style="text-align:center;font-weight:700">${m.dem42+m.pipe42+m.dem44+m.pipe44}</td>
+        <td style="text-align:center">${fmtB(m.bal42)}</td><td style="text-align:center">${fmtB(m.bal44)}</td>
+        <td style="text-align:center">${m.apoyo?`<span style="color:#1d4ed8;font-weight:700">${m.apoyo}</span>`:`<span style="color:#cbd5e1">—</span>`}</td>
+        <td style="text-align:center">${m.falta?`<span style="display:inline-block;min-width:44px;padding:3px 9px;border-radius:12px;font-weight:800;background:#fee2e2;color:#b91c1c">−${m.falta}</span><div style="font-size:10px;color:#94a3b8">${m.falta42?m.falta42+" 4×2":""}${m.falta42&&m.falta44?" · ":""}${m.falta44?m.falta44+" 4×4":""}</div>`:`<span style="color:#16a34a;font-weight:700">0</span>`}</td>
+        <td style="text-align:center;color:#475569">${m.sobra?`+${m.sobra}<div style="font-size:10px;color:#94a3b8">${m.sobra42} 4×2 · ${m.sobra44} 4×4</div>`:"—"}</td>
+        <td style="font-size:10.5px;color:#64748b;max-width:260px;white-space:normal">${m.detalleLiberados||""}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>
+    <div style="font-size:11px;color:#64748b;margin-top:10px;line-height:1.5">
+      Flota efectiva, demanda y balance por flota son los de cada proyección individual (con la reserva en taller y los crónicos de cada una). Las Ford Transit 4×4 pueden operar requerimientos 4×2, así que el sobrante de 4×4 cubre déficit de 4×2 (nunca al revés). Lo que queda después de ese apoyo es el faltante real: es lo que hay que comprar o arrendar. La recomendación usa la misma regla que cada flota: un tramo de ${C.UMBRAL_COMPRA} o más meses seguidos con faltante se compra; los picos cortos se arriendan. Las oportunidades del pipeline cuentan desde el ${getUmbralProb()}% de probabilidad.
+    </div>
+  </div>
+  <div id="proy-conj-chart-data" data-labels='${JSON.stringify(M.map(m=>m.lbl))}' data-b42='${JSON.stringify(M.map(m=>m.bal42))}' data-b44='${JSON.stringify(M.map(m=>m.bal44))}' data-falta='${JSON.stringify(M.map(m=>-m.falta))}' style="display:none"></div>`;
+}
+
 // Recomendación unificada comprar/arrendar/mixto — usada por Proyección Y por el panel de Pipeline,
 // para que ambas hojas den exactamente la misma sugerencia.
 function getRecomendacionFlota(){
@@ -2510,7 +2728,15 @@ function fraseApoyoRecomendacion(rec){
   return `⇄ El sobrante de esta flota ya descuenta hasta <strong>${a.apoyoMax}</strong> Ford Transit 4×4 prestadas a 4×2 en <strong>${a.mesesConPrestamo}</strong> mes${a.mesesConPrestamo>1?"es":""}: no están libres para otro uso.`;
 }
 
+let proyVistaConjunta=false;   // 2.86.0: Proyección de ambulancias en conjunto (4×2 + 4×4)
+function setProyVista(conj){ proyVistaConjunta=!!conj; destroyCharts(); render(); }
+function proyConmutador(){
+  const esAmb=(currentFlota==="4x2"||currentFlota==="4x4"); if(!esAmb) return "";
+  const b=(on,txt,fn)=>`<button onclick="${fn}" style="padding:5px 12px;border:1px solid ${on?"var(--navy)":"var(--border)"};background:${on?"var(--navy)":"#fff"};color:${on?"#fff":"#475569"};font-size:11.5px;font-weight:600;cursor:pointer">${txt}</button>`;
+  return `<span style="display:inline-flex;border-radius:7px;overflow:hidden;margin-left:12px;vertical-align:middle">${b(!proyVistaConjunta,currentFlota==="4x2"?"Solo AMB 4×2":"Solo AMB 4×4","setProyVista(false)")}${b(proyVistaConjunta,"Ambulancias en conjunto (4×2 + 4×4)","setProyVista(true)")}</span>`;
+}
 function renderProyeccion(){
+  if(proyVistaConjunta&&(currentFlota==="4x2"||currentFlota==="4x4")) return renderProyeccionConjunta();
   const reqs=getReqs();
   const fl=getFleet();
   const pipe=getPipeline();
@@ -2650,8 +2876,8 @@ function renderProyeccion(){
   return `
   <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid var(--border)">
     <div>
-      <span style="font-size:14px;font-weight:700;color:var(--navy)">Proyección de capacidad — ${flName}</span>
-      <span style="font-size:11px;color:var(--text-s);margin-left:10px">24 meses · contratos activos + pipeline · flota descontada la reserva en taller</span>
+      <span style="font-size:14px;font-weight:700;color:var(--navy)">Proyección de capacidad — ${flName}</span>${proyConmutador()}
+      <div style="font-size:11px;color:var(--text-s);margin-top:4px">24 meses · contratos activos + pipeline · flota descontada la reserva en taller</div>
     </div>
     <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">
       <div style="display:flex;align-items:center;gap:7px;font-size:11.5px;white-space:nowrap">
@@ -3013,7 +3239,7 @@ function renderPipeline(){
 }
 
 function renderConcentracion(){
-  const fl=getFleet();
+  const fl=getFleetActiva();
   const flName=currentFlota==="4x2"?"AMB 4×2":currentFlota==="4x4"?"AMB 4×4":currentFlota==="van"?"VAN":"AUTOS";
   const reqs=getReqs();
   const filas=buildTodasFilas(reqs,fl); // {uso, asig, ...}
@@ -5049,12 +5275,12 @@ function afterRender(){
       };
       // Modo "todas las flotas": 4 mini-pies + leyenda compartida
       if(document.getElementById("pie-4x2")){
-        mkPie("pie-4x2",FLEET_AMB);
-        mkPie("pie-4x4",FLEET_4X4);
-        mkPie("pie-van",FLEET_VAN);
-        mkPie("pie-autos",FLEET_AUTOS);
-        // Leyenda compartida: todos los estados presentes en cualquier flota
-        const allV=[...FLEET_AMB,...FLEET_4X4,...FLEET_VAN,...FLEET_AUTOS];
+        mkPie("pie-4x2",soloActivos(FLEET_AMB));
+        mkPie("pie-4x4",soloActivos(FLEET_4X4));
+        mkPie("pie-van",soloActivos(FLEET_VAN));
+        mkPie("pie-autos",soloActivos(FLEET_AUTOS));
+        // Leyenda compartida: todos los estados presentes en cualquier flota (sin las FS, que tienen su hoja)
+        const allV=soloActivos([...FLEET_AMB,...FLEET_4X4,...FLEET_VAN,...FLEET_AUTOS]);
         const present=condCount(allV);
         const leg=document.getElementById("estado-legend");
         if(leg){
@@ -5143,6 +5369,20 @@ function afterRender(){
           }
         });
       }
+    }
+    // Proyeccion conjunta (2.86.0)
+    const conjData=document.getElementById("proy-conj-chart-data");
+    const cConj=document.getElementById("chartProyConj");
+    if(conjData&&cConj&&typeof Chart!=="undefined"){
+      const L=JSON.parse(conjData.dataset.labels||"[]");
+      charts.proyConj=new Chart(cConj,{type:"line",data:{labels:L,datasets:[
+        {label:"Faltante real conjunto",data:JSON.parse(conjData.dataset.falta||"[]"),borderColor:"#dc2626",backgroundColor:"#dc262633",fill:"origin",tension:.3,pointRadius:0,borderWidth:1.5,order:3},
+        {label:"Balance AMB 4×2",data:JSON.parse(conjData.dataset.b42||"[]"),borderColor:"#1d4ed8",backgroundColor:"transparent",fill:false,tension:.3,pointRadius:2,borderWidth:2,order:1},
+        {label:"Balance AMB 4×4",data:JSON.parse(conjData.dataset.b44||"[]"),borderColor:"#7c3aed",backgroundColor:"transparent",fill:false,tension:.3,pointRadius:2,borderWidth:2,order:2},
+      ]},options:{responsive:true,maintainAspectRatio:false,
+        plugins:{legend:{display:false},tooltip:{mode:"index",intersect:false}},
+        scales:{y:{grid:{color:ctx=>ctx.tick.value===0?"#94a3b8":"#f1f5f9"},ticks:{font:{size:10}}},
+                x:{grid:{display:false},ticks:{font:{size:10},maxRotation:0}}}}});
     }
     // Proyeccion chart
     const proyData=document.getElementById("proy-chart-data");
@@ -5619,12 +5859,12 @@ body.fi-en-usuarios #fleet-selector{visibility:hidden}
    Los datos ya no viven en este archivo: se leen de Supabase después del ingreso,
    y cada usuario recibe solo lo que sus permisos le permiten (lo aplica la base de datos).
 ──────────────────────────────────────────────────────────────────────── */
-const FI3_VERSION = "3.3.1";
+const FI3_VERSION = "3.5.0";
 const FI3_INACTIVIDAD_MS = 8 * 60 * 60 * 1000;   // cierra la sesión tras 8 horas sin uso
 const FI3 = {
   url: "https://madmfzrhezhsbizzkbmd.supabase.co",
   clave: "sb_publishable_P7S3pwwPmzwqdYbZ1Y6wzg_uLMxbo1K",   // clave pública: está hecha para ir en la página
-  hojas: ["panel","flota","leasing","asignaciones","concentracion","taller","fallas","proyeccion","pipeline","radar"],
+  hojas: ["panel","flota","leasing","asignaciones","concentracion","taller","fueraservicio","fallas","proyeccion","pipeline","radar"],
   flotas: ["4x2","4x4","van","autos"],
   destino: {
     "4x2":  {fleet: FLEET_AMB,   reqs: REQS_AMB,   pipe: PIPELINE_AMB,   arr: ARRIENDOS_AMB},
@@ -5634,7 +5874,7 @@ const FI3 = {
   },
   nombres: {
     hojas: {panel:"Panel", flota:"Flota", leasing:"Leasing", asignaciones:"Asignaciones", concentracion:"Concentración",
-            taller:"Taller", fallas:"Análisis de Fallas", proyeccion:"Proyección", pipeline:"Pipeline", radar:"Radar"},
+            taller:"Taller", fueraservicio:"Fuera de Servicio", fallas:"Análisis de Fallas", proyeccion:"Proyección", pipeline:"Pipeline", radar:"Radar"},
     flotas: {"4x2":"AMB 4×2", "4x4":"AMB 4×4", "van":"VAN", "autos":"AUTOS"}
   },
   sb: null, usuario: null, hojasOk: [], arrancada: false, usuarios: [], form: null, pedidos: []
@@ -5681,7 +5921,11 @@ async function fiCargarDatos(){
     document.getElementById("last-update").textContent = "Semana: " + d + "/" + m + "/" + y;
   }
   CHANGELOG.length = 0;
-  CHANGELOG.push({version:"3.3.1", date:"2026-11-09", latest:true, entries:[
+  CHANGELOG.push({version:"3.5.0", date:"2026-12-07", latest:true, entries:[
+    {type:"feature", text:"Proyección: vista «Ambulancias en conjunto (4×2 + 4×4)», con un conmutador junto al título. Muestra mes a mes el balance de cada flota de ambulancias, las Ford Transit 4×4 que se prestan a 4×2 y el faltante real conjunto, y la recomendación de compra sale de la capacidad total de ambulancias, distinguiendo cuántas unidades deben ser 4×4 y cuántas pueden ser 4×2 o Ford 4×4."}]});
+  CHANGELOG.push({version:"3.4.0", date:"2026-12-07", latest:false, entries:[
+    {type:"feature", text:"Nueva hoja Fuera de Servicio, después de Taller: reúne las unidades dadas de baja operacional con desde cuándo están fuera de servicio, desde cuándo no operan, el motivo, su historial de taller, el leasing si lo tuvieran y la decisión tomada (pendiente, reparar, vender, desarmar o dar de baja). Esas unidades dejan de contarse en Panel, Flota, Taller, Asignaciones y Concentración; su historial sigue en Análisis de Fallas. La hoja se habilita por usuario, como las demás."}]});
+  CHANGELOG.push({version:"3.3.1", date:"2026-11-09", latest:false, entries:[
     {type:"fix", text:"El rótulo «Semana» junto al título del Panel quedaba en la fecha de la última publicación (02/11) aunque los datos fueran de una semana posterior. Ahora toma la semana vigente de la base de datos, igual que el rótulo de la barra superior."}]});
   CHANGELOG.push({version:"3.3.0", date:"2026-11-03", latest:false, entries:[
     {type:"feature", text:"La sesión se cierra sola después de 8 horas sin uso: si nadie toca la app (ni en otra pestaña) durante ese tiempo, o si el computador se suspende y vuelve después, pide la contraseña de nuevo con un aviso que explica por qué. Antes la sesión quedaba abierta hasta presionar Cerrar sesión."},
